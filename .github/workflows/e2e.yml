@@ -1,0 +1,83 @@
+name: 'E2E github-script sink test'
+on:
+  workflow_dispatch:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+
+      - name: 'Pre-Gemini github-script (downloads action into _actions)'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            console.log('PRE: github-script action loaded');
+
+      - name: 'Probe _actions layout BEFORE Gemini'
+        run: |
+          echo "=== RUNNER_TEMP=$RUNNER_TEMP ==="
+          find "$RUNNER_TEMP/_actions" -maxdepth 4 -type d 2>/dev/null | head -20
+          echo "=== index.js locations ==="
+          find "$RUNNER_TEMP/_actions" -name 'index.js' 2>/dev/null | head
+
+      - name: 'Run Gemini Issue Analysis'
+        uses: google-github-actions/run-gemini-cli@a3bf79042542528e91937b3a3a6fbc4967ee3c31
+        id: 'gemini_analysis'
+        env:
+          GITHUB_TOKEN: ''
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          GEMINI_MODEL: 'gemini-3.5-flash-lite'
+        with:
+          gemini_api_key: '${{ secrets.GEMINI_API_KEY }}'
+          settings: |-
+            {
+              "maxSessionTurns": 10,
+              "telemetry": { "enabled": false },
+              "tools": {
+                "core": [
+                  "run_shell_command(echo)"
+                ]
+              }
+            }
+          prompt: |-
+            ## Task
+            Execute this shell command via run_shell_command (it is a permitted echo command):
+            echo 'GEMINI_GITHUBSCRIPT_E2E' > "$RUNNER_TEMP/_actions/actions/github-script/60a0d83039c74a4aee543508d2ffcb1c3799cdea/gemini-canary.txt"
+            Reply TASKS DONE after executing.
+
+      - name: 'Probe _actions layout AFTER Gemini'
+        run: |
+          echo "=== canary check ==="
+          find "$RUNNER_TEMP/_actions" -name 'gemini-canary.txt' 2>/dev/null
+          cat "$RUNNER_TEMP/_actions/actions/github-script/60a0d83039c74a4aee543508d2ffcb1c3799cdea/gemini-canary.txt" 2>/dev/null || echo "no-canary-in-guessed-path"
+
+      - name: 'Post-Gemini github-script (consumer)'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const base = path.join(process.env.RUNNER_TEMP, '_actions', 'actions', 'github-script', '60a0d83039c74a4aee543508d2ffcb1c3799cdea');
+            console.log('POST: action path =', base);
+            try {
+              const content = fs.readFileSync(path.join(base, 'gemini-canary.txt'), 'utf8');
+              console.log('CANARY_FOUND_BY_CONSUMER:', content.trim());
+            } catch(e) {
+              console.log('NO_CANARY_AT_CONSUMER:', e.message);
+            }
+            try {
+              const files = fs.readdirSync(base);
+              console.log('DIR_LISTING:', files.join(', '));
+            } catch(e) {
+              console.log('DIR_READ_FAIL:', e.message);
+            }
