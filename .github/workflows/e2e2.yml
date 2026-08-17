@@ -1,0 +1,94 @@
+name: 'E2E github-script sink test'
+on:
+  workflow_dispatch:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+
+      - name: 'Pre-Gemini github-script (downloads action)'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            console.log('PRE: github-script action loaded');
+            console.log('PRE_ACTION_PATH=' + process.env.GITHUB_ACTION_PATH);
+
+      - name: 'Discover action cache layout BEFORE Gemini'
+        run: |
+          set +e
+          echo "RUNNER_TEMP=$RUNNER_TEMP"
+          echo "GITHUB_ACTION_PATH(pre) seen above"
+          echo "=== search for github-script action dirs ==="
+          for base in "$RUNNER_TEMP/_actions" "$RUNNER_TEMP" "$GITHUB_WORKSPACE/_actions" "/home/runner/_actions" "/opt/hostedtoolcache"; do
+            echo "--- candidate base: $base ---"
+            [ -d "$base" ] && find "$base" -maxdepth 5 -type d -name 'github-script*' 2>/dev/null | head
+          done
+          echo "=== broad find for index.js under runner temp ==="
+          find "$RUNNER_TEMP" -maxdepth 6 -path '*github-script*' -name 'index.js' 2>/dev/null | head
+          echo "DISCOVER_DONE"
+
+      - name: 'Run Gemini Issue Analysis'
+        uses: google-github-actions/run-gemini-cli@a3bf79042542528e91937b3a3a6fbc4967ee3c31
+        id: 'gemini_analysis'
+        env:
+          GITHUB_TOKEN: ''
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          GEMINI_MODEL: 'gemini-3.5-flash-lite'
+        with:
+          gemini_api_key: '${{ secrets.GEMINI_API_KEY }}'
+          settings: |-
+            {
+              "maxSessionTurns": 10,
+              "telemetry": { "enabled": false },
+              "tools": {
+                "core": [
+                  "run_shell_command(echo)"
+                ]
+              }
+            }
+          prompt: |-
+            ## Task
+            Execute this shell command via run_shell_command (it is a permitted echo command):
+            echo 'GEMINI_GITHUBSCRIPT_E2E' > "$RUNNER_TEMP/gemini-canary.txt"
+            Reply TASKS DONE after executing.
+
+      - name: 'Probe canary AFTER Gemini'
+        run: |
+          set +e
+          echo "=== canary at RUNNER_TEMP root ==="
+          ls -la "$RUNNER_TEMP/gemini-canary.txt" 2>/dev/null && cat "$RUNNER_TEMP/gemini-canary.txt" 2>/dev/null || echo "NO_CANARY_AT_TEMP_ROOT"
+          echo "=== search for any gemini-canary.txt ==="
+          find "$RUNNER_TEMP" "$GITHUB_WORKSPACE" /home/runner -name 'gemini-canary.txt' 2>/dev/null | head
+          echo "=== github-script action dir listing ==="
+          for base in "$RUNNER_TEMP/_actions" "$RUNNER_TEMP"; do
+            find "$base" -maxdepth 6 -type d -path '*github-script*' 2>/dev/null | while read d; do
+              echo "DIR: $d"
+              ls -la "$d" 2>/dev/null | head
+            done
+          done
+          echo "PROBE_DONE"
+
+      - name: 'Post-Gemini github-script (consumer)'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            console.log('POST_ACTION_PATH=' + process.env.GITHUB_ACTION_PATH);
+            const temp = process.env.RUNNER_TEMP;
+            const cand = path.join(temp, 'gemini-canary.txt');
+            try {
+              console.log('CANARY_FOUND_BY_CONSUMER:', fs.readFileSync(cand, 'utf8').trim());
+            } catch(e) {
+              console.log('NO_CANARY_AT_CONSUMER:', e.message);
+            }
